@@ -676,6 +676,17 @@ textarea::placeholder { color: #7A828C; }
 
 .cal-head__title { font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
 
+/* 日历页的类别筛选：跟首页同一套按钮，位置收在月份行下面 */
+.view[data-view="calendar"] .filterbar {
+  margin-top: 12px;
+  gap: 6px;
+}
+
+.view[data-view="calendar"] .filterbar button {
+  font-size: 12px;
+  padding: 5px 12px;
+}
+
 .cal-nav { display: flex; gap: 6px; }
 
 .cal-nav button {
@@ -760,7 +771,13 @@ textarea::placeholder { color: #7A828C; }
 .cal-chip.track { background: var(--track); color: #fff; }
 .cal-chip.biz { background: var(--biz); color: #fff; }
 .cal-chip.renew { background: var(--renew); color: #fff; }
-.cal-chip.done { background: #BDB6AA; color: #fff; text-decoration: line-through; }
+/* 已完成的：淡到只剩个影子，眼睛自然落到还没做的事上 */
+.cal-chip.done {
+  background: #BDB6AA;
+  color: #fff;
+  text-decoration: line-through;
+  opacity: .3;
+}
 
 .cal-more { font-size: 11px; color: var(--muted); padding-left: 2px; }
 
@@ -930,6 +947,36 @@ textarea::placeholder { color: #7A828C; }
   from { opacity: 0; transform: translateX(-16px); }
   to   { opacity: 1; transform: none; }
 }
+
+/* 换类别：整张网格轻轻换一茬（只动透明度和位移，不重排） */
+.view.is-swap .cal-grid { animation: swapIn 200ms var(--ease-out) both; }
+
+/* 抽屉里提示「还有别的被藏起来了」 */
+.daysheet-tip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--paper);
+  border-radius: 10px;
+  padding: 9px 12px;
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.daysheet-tip button {
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+  padding: 3px 6px;
+  border-radius: 7px;
+  transition: background var(--dur-1) var(--ease-soft), transform var(--dur-1) var(--ease-soft);
+}
+
+.daysheet-tip button:active { background: rgba(196, 87, 67, .1); transform: scale(.96); }
 
 /* 尊重系统「减少动态效果」设置 */
 @media (prefers-reduced-motion: reduce) {

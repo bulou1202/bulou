@@ -19,6 +19,7 @@
   const REPEATS = { week: '每周', month: '每月', quarter: '每季', half: '每半年', year: '每年' };
   const REPEAT_MONTHS = { month: 1, quarter: 3, half: 6, year: 12 };
   const WEEK_CN = ['日', '一', '二', '三', '四', '五', '六'];
+  const FILTER_NAME = { track: '追踪', biz: '业务', renew: '续保' };
 
   let state = { tasks: [], tab: 'today', filter: 'all' };
   let settings = { apiBase: '', token: '', snapshotAt: 0, lastExportAt: 0, firstSeenAt: 0, backupSnooze: 0, persisted: false };
@@ -359,7 +360,10 @@
       sub = '今天 ' + openToday + ' · 明天 ' + nTomorrow + ' · 后天 ' + nDayAfter +
         (late > 0 ? '　其中 ' + late + ' 件已逾期' : '');
     } else if (state.tab === 'calendar') {
-      sub = '点格子看那天的全部任务';
+      const catName = FILTER_NAME[state.filter] || '';
+      sub = catName
+        ? '只看「' + catName + '」，点格子看那天的安排'
+        : '点格子看那天的全部任务';
     } else if (state.tab === 'inbox') {
       const n = state.tasks.filter(function (t) { return isOpen(t) && !t.due; }).length;
       sub = n > 0 ? n + ' 件还没定时间' : '没有悬着的事';
@@ -537,7 +541,7 @@
       const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + i);
       const ts = startOfDay(d.getTime());
       const list = state.tasks.filter(function (t) {
-        return t.due && t.status !== 'abandoned' && startOfDay(t.due) === ts;
+        return t.due && t.status !== 'abandoned' && startOfDay(t.due) === ts && matchFilter(t);
       }).sort(function (a, b) {
         return (a.status === 'done') - (b.status === 'done') || (a.due - b.due);
       });
@@ -560,6 +564,7 @@
       );
     }
 
+    const catName = FILTER_NAME[state.filter] || '';
     view.innerHTML =
       '<div class="cal-head"><div class="cal-head__title">' + y + '年' + (m + 1) + '月</div>' +
       '<div class="cal-nav">' +
@@ -567,11 +572,14 @@
       '<button class="today-btn" data-act="caltoday">今天</button>' +
       '<button data-act="calnext" aria-label="下个月">›</button>' +
       '</div></div>' +
+      filterHTML() +
       '<div class="cal-week">' + ['一', '二', '三', '四', '五', '六', '日'].map(function (x) {
         return '<span>' + x + '</span>';
       }).join('') + '</div>' +
       '<div class="cal-grid' + calSlideCls(y, m) + '">' + cells.join('') + '</div>' +
-      '<p class="hint">小条颜色：蓝=追踪，黄=业务，紫=续保，灰=已完成。点格子看那天的全部任务。</p>';
+      '<p class="hint">' + (catName
+        ? '只看「' + catName + '」，点「全部」看回所有事。'
+        : '蓝=追踪　黄=业务　紫=续保　灰=已完成') + '</p>';
   }
 
   // 只有换月（或第一次进来）才让格子滑入；打勾之类的小重绘不重播
@@ -585,15 +593,25 @@
 
   function openDaySheet(ts) {
     dayDate = ts;
+    const catName = FILTER_NAME[state.filter] || '';
     const list = state.tasks.filter(function (t) {
-      return t.due && t.status !== 'abandoned' && startOfDay(t.due) === ts;
+      return t.due && t.status !== 'abandoned' && startOfDay(t.due) === ts && matchFilter(t);
     }).sort(function (a, b) { return a.due - b.due; });
 
-    $('#dayTitle').textContent = fmtLongDate(ts) + ' · ' + list.length + ' 件';
-    $('#dayList').innerHTML = list.length
-      ? list.map(taskHTML).join('')
+    $('#dayTitle').textContent = fmtLongDate(ts) + ' · ' + list.length + ' 件' +
+      (catName ? ' · 只看' + catName : '');
+
+    // 筛选中时说清楚「还有些被藏起来了」，并给一个一键看全部
+    const tip = catName
+      ? '<div class="daysheet-tip"><span>只看「' + catName + '」，别的类别没列出来</span>' +
+        '<button data-act="dayall">看全部</button></div>'
+      : '';
+    const blank = catName
+      ? '<div class="empty" style="margin:14px 0;padding:22px 12px"><strong>这天没有「' + catName + '」</strong>点上面的「看全部」看看别的。</div>'
       : '<div class="empty" style="margin:14px 0;padding:22px 12px"><strong>这天还没事</strong>点下面按钮加一件。</div>';
-    openSheet('daySheet');
+
+    $('#dayList').innerHTML = tip + (list.length ? list.map(taskHTML).join('') : blank);
+    if (!$('#daySheet').classList.contains('is-open')) openSheet('daySheet');
   }
 
   function renderInbox() {
@@ -728,7 +746,7 @@
 
       '<p class="section-title">关于</p>' +
       '<div class="rows">' +
-      '<div class="row"><span class="row__label">不漏</span><span class="row__value">v0.1.12</span></div>' +
+      '<div class="row"><span class="row__label">不漏</span><span class="row__value">v0.1.15</span></div>' +
       '<div class="row"><span class="row__label">数据存哪</span><span class="row__value">只在这台设备</span></div>' +
       '</div>' +
       '<p class="hint" style="margin-top:16px">数据存在这台设备的浏览器里，清除网站数据会丢。重要的定期导出备份；误删了先在「本地快照」里回滚。</p>' +
@@ -1601,8 +1619,7 @@
       if (cell) openDaySheet(+cell.getAttribute('data-ts'));
     });
 
-    $('#dayClose').addEventListener('click', closeSheets);
-    $('#dayAdd').addEventListener('click', function () {
+    $('#dayClose').addEventListener('click', closeSheets);    $('#dayAdd').addEventListener('click', function () {
       const d = new Date(dayDate || Date.now());
       closeSheets();
       openAdd(startOfDay(d.getTime()) + 18 * 3600000);
@@ -1622,6 +1639,15 @@
         closeSheets();
         openDetail(id);
       }
+    });
+
+    // 抽屉里「看全部」：清掉类别筛选，抽屉和后面的日历一起刷新
+    $('#daySheet').addEventListener('click', function (e) {
+      if (!e.target.closest('[data-act="dayall"]')) return;
+      e.preventDefault();
+      state.filter = 'all';
+      render();
+      openDaySheet(dayDate);
     });
 
     $('#deferDay').addEventListener('click', function () { defer(DAY); });
@@ -1672,14 +1698,16 @@
       if (act === 'filter') {
         state.filter = actEl.getAttribute('data-f') || 'all';
         render();
-        // 换了一类，让列表轻轻换一茬，别像什么都没发生
-        const v = $('.view[data-view="today"]');
+        // 换了一类，让当前这页轻轻换一茬，别像什么都没发生
+        const v = $('.view[data-view="' + state.tab + '"]');
         if (v) {
           v.classList.remove('is-swap');
           void v.offsetWidth;
           v.classList.add('is-swap');
           setTimeout(function () { v.classList.remove('is-swap'); }, 320);
         }
+        // 日历里点开了某天的话，抽屉跟着一起变
+        if ($('#daySheet').classList.contains('is-open') && dayDate) openDaySheet(dayDate);
         return;
       }
 
