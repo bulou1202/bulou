@@ -1,5 +1,5 @@
 /* 只缓存外壳，数据在 localStorage 里，不走缓存 */
-const VERSION = 'bulou-v17';
+const VERSION = 'bulou-v21';
 const SHELL = [
   './',
   './index.html',

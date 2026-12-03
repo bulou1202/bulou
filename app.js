@@ -16,6 +16,8 @@
 
   const STATUS = { todo: '待办', doing: '在做', waiting: '等别人', done: '已完成', abandoned: '已放弃' };
   const TYPES = { track: '追踪', biz: '业务', renew: '续保' };
+  const REPEATS = { week: '每周', month: '每月', quarter: '每季', half: '每半年', year: '每年' };
+  const REPEAT_MONTHS = { month: 1, quarter: 3, half: 6, year: 12 };
   const WEEK_CN = ['日', '一', '二', '三', '四', '五', '六'];
 
   let state = { tasks: [], tab: 'today', filter: 'all' };
@@ -26,6 +28,8 @@
   let addOffsets = [1];
   let addTime = '10:30';
   let addRemindTouched = false;
+  let addRepeat = 'none';
+  let addRepeatTouched = false;
   let calMonth = null;
   let dayDate = null;
   let presetDue = null;
@@ -57,6 +61,58 @@
 
   // 「放弃」和「完成」都不再出现在待办里，区别是放弃的能在「我的」里找回来
   function isOpen(t) { return t.status !== 'done' && t.status !== 'abandoned'; }
+
+  /* ---------- 周期任务 ---------- */
+  // 周期任务的规则：永远从「锚点日」往后数，不从上一次的日期往后数。
+  // 否则 1月31日 → 2月28日 → 3月28日 会一路往前漂。
+  function repeatOf(t) {
+    const r = t && t.repeat;
+    if (!r || !REPEATS[r.every]) return null;
+    return r;
+  }
+
+  function repeatLabel(t) {
+    const r = repeatOf(t);
+    return r ? REPEATS[r.every] : '';
+  }
+
+  // 从锚点往后推 n 个月；目标月没有那一天就取月末（1/31 → 2/28 → 3/31）
+  function shiftMonths(anchor, months) {
+    const d = new Date(anchor);
+    const day = d.getDate();
+    let y = d.getFullYear();
+    let m = d.getMonth() + months;
+    y += Math.floor(m / 12);
+    m = ((m % 12) + 12) % 12;
+    const lastDay = new Date(y, m + 1, 0).getDate();
+    return new Date(y, m, Math.min(day, lastDay), d.getHours(), d.getMinutes(), 0, 0).getTime();
+  }
+
+  // 从锚点推进 n 个周期
+  function occurrenceAt(anchor, every, n) {
+    if (every === 'week') {
+      const d = new Date(anchor);
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7 * n, d.getHours(), d.getMinutes(), 0, 0).getTime();
+    }
+    return shiftMonths(anchor, (REPEAT_MONTHS[every] || 1) * n);
+  }
+
+  // 下一次到期时间：按「已生成次数」推进，保证不漂移
+  function nextOccurrence(t) {
+    const r = repeatOf(t);
+    if (!r || !t.due) return null;
+    return occurrenceAt(r.anchor || t.due, r.every, (r.count || 0) + 1);
+  }
+
+  function fmtDateOnly(ts) {
+    const d = new Date(ts);
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  }
+
+  function fmtYMD(ts) {
+    const d = new Date(ts);
+    return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  }
 
   function overdue(t) { return isOpen(t) && t.due && t.due < Date.now(); }
 
@@ -269,6 +325,20 @@
   }
 
   /* ---------------- 渲染 ---------------- */
+  // 底部那条指示线，滑到当前页签下面
+  function moveTabInd() {
+    const ind = $('#tabInd');
+    const on = $('.tab.is-active');
+    if (!ind || !on || !ind.parentElement) return;
+    const r = on.getBoundingClientRect();
+    const b = ind.parentElement.getBoundingClientRect();
+    if (!r.width) return;            // 页面还没排好版，等下次
+    ind.style.transform = 'translateX(' + Math.round(r.left - b.left + r.width / 2 - 10) + 'px)';
+  }
+
+  window.addEventListener('resize', moveTabInd);
+  window.addEventListener('orientationchange', function () { setTimeout(moveTabInd, 120); });
+
   function render() {
     const now = Date.now();
     $('#headerDate').textContent = fmtLongDate(now);
@@ -298,7 +368,14 @@
     } else {
       sub = '数据在本地，也可以推到微信';
     }
-    $('#headerSub').textContent = sub;
+    // 统计数字变了才跳一下，避免每次重绘都在动
+    const subEl = $('#headerSub');
+    if (subEl.textContent !== sub) {
+      subEl.textContent = sub;
+      subEl.classList.remove('is-bump');
+      void subEl.offsetWidth;
+      subEl.classList.add('is-bump');
+    }
 
     // 只在切换页签时触发一次进场动画；打勾/筛选等小更新不重播
     const tabChanged = state._lastTab !== state.tab;
@@ -322,6 +399,7 @@
     $$('.tab').forEach(function (b) {
       b.classList.toggle('is-active', b.getAttribute('data-tab') === state.tab);
     });
+    moveTabInd();
 
     // 复盘和我的页面内容长，别让加号压住按钮
     $('#fab').classList.toggle('is-hide', state.tab === 'review' || state.tab === 'me');
@@ -352,6 +430,8 @@
     } else {
       meta.push('<span>没定时间</span>');
     }
+    const rp = repeatOf(t);
+    if (rp) meta.push('<span class="sep"></span><span class="repeat">' + REPEATS[rp.every] + '</span>');
     if (t.status === 'doing') meta.push('<span class="sep"></span><span>在做</span>');
     if (t.status === 'waiting') meta.push('<span class="sep"></span><span class="wait">等别人</span>');
     if (t.deferCount > 0) meta.push('<span class="sep"></span><span>推迟 ' + t.deferCount + ' 次</span>');
@@ -490,8 +570,17 @@
       '<div class="cal-week">' + ['一', '二', '三', '四', '五', '六', '日'].map(function (x) {
         return '<span>' + x + '</span>';
       }).join('') + '</div>' +
-      '<div class="cal-grid">' + cells.join('') + '</div>' +
+      '<div class="cal-grid' + calSlideCls(y, m) + '">' + cells.join('') + '</div>' +
       '<p class="hint">小条颜色：蓝=追踪，黄=业务，紫=续保，灰=已完成。点格子看那天的全部任务。</p>';
+  }
+
+  // 只有换月（或第一次进来）才让格子滑入；打勾之类的小重绘不重播
+  function calSlideCls(y, m) {
+    const key = y * 12 + m;
+    const prev = state._calShown;
+    state._calShown = key;
+    if (prev === undefined || prev === key) return '';
+    return key > prev ? ' slide-l' : ' slide-r';
   }
 
   function openDaySheet(ts) {
@@ -639,7 +728,7 @@
 
       '<p class="section-title">关于</p>' +
       '<div class="rows">' +
-      '<div class="row"><span class="row__label">不漏</span><span class="row__value">v0.1.7</span></div>' +
+      '<div class="row"><span class="row__label">不漏</span><span class="row__value">v0.1.12</span></div>' +
       '<div class="row"><span class="row__label">数据存哪</span><span class="row__value">只在这台设备</span></div>' +
       '</div>' +
       '<p class="hint" style="margin-top:16px">数据存在这台设备的浏览器里，清除网站数据会丢。重要的定期导出备份；误删了先在「本地快照」里回滚。</p>' +
@@ -650,12 +739,15 @@
   function openSheet(id) {
     $('#scrim').classList.add('is-open');
     $('#' + id).classList.add('is-open');
+    // 只有记事的抽屉会让加号转成叉（它就是这个抽屉的开关）
+    if (id === 'addSheet') $('#fab').classList.add('is-open');
     document.body.style.overflow = 'hidden';
   }
 
   function closeSheets() {
     $('#scrim').classList.remove('is-open');
     $$('.sheet').forEach(function (s) { s.classList.remove('is-open'); });
+    $('#fab').classList.remove('is-open');
     document.body.style.overflow = '';
     editingId = null;
   }
@@ -664,6 +756,8 @@
     addType = 'biz';
     addTypeTouched = false;
     addRemindTouched = false;
+    addRepeat = 'none';
+    addRepeatTouched = false;
     const init = preset ? defaultRemindFor(preset) : { offsets: [1], time: '10:30' };
     addOffsets = remindOffsets({ remind: init });
     addTime = init.time;
@@ -674,7 +768,9 @@
       : '说清时间，我自动帮你定闹钟';
     $('#addRemindTime').value = addTime;
     syncChips('#addType', 't', addType);
+    syncChips('#addRepeat', 'r', 'none');
     syncChipsMulti('#addRemindOffset', 'o', addOffsets);
+    updateRepeatHint();
     updateRemindHint();
     openSheet('addSheet');
     setTimeout(function () { $('#quickInput').focus(); }, 320);
@@ -685,6 +781,39 @@
     if (!raw) return presetDue;
     const r = window.parseTask(raw);
     return r.due || presetDue;
+  }
+
+  // 续保天生是周期业务：没手动选过「重复」时，选续保就默认每年
+  function syncRepeatWithType() {
+    if (addRepeatTouched) return;
+    const want = addType === 'renew' ? 'year' : 'none';
+    if (addRepeat !== want) {
+      addRepeat = want;
+      syncChips('#addRepeat', 'r', addRepeat);
+      updateRepeatHint();
+    }
+  }
+
+  function updateRepeatHint() {
+    const el = $('#addRepeatHint');
+    if (!el) return;
+    if (addRepeat === 'none') { el.textContent = '只提醒这一次'; return; }
+    const due = currentAddDue();
+    if (!due) { el.textContent = '定了截止时间后才会按周期重复'; return; }
+    const next = nextOccurrence({ due: due, repeat: { every: addRepeat, anchor: due, count: 0 } });
+    el.textContent = REPEATS[addRepeat] + '一次 · 下次 ' + fmtYMD(next) + '，完成后自动排下一条';
+  }
+
+  function updateDetailRepeatHint() {
+    const el = $('#dRepeatHint');
+    if (!el) return;
+    const every = getChip('#dRepeat', 'r') || 'none';
+    const dueVal = $('#dDue').value;
+    if (every === 'none') { el.textContent = '只提醒这一次'; return; }
+    if (!dueVal) { el.textContent = '先定一个截止时间'; return; }
+    const due = new Date(dueVal).getTime();
+    const next = nextOccurrence({ due: due, repeat: { every: every, anchor: due, count: 0 } });
+    el.textContent = REPEATS[every] + '一次 · 下次 ' + fmtYMD(next);
   }
 
   function updateRemindHint() {
@@ -726,6 +855,7 @@
         addType = 'biz';
         syncChips('#addType', 't', addType);
       }
+      syncRepeatWithType();
       updateRemindHint();
       return;
     }
@@ -745,6 +875,7 @@
         syncChips('#addType', 't', addType);
       }
     }
+    syncRepeatWithType();
     $('#parseHint').classList.remove('parse-track', 'parse-biz', 'parse-renew');
     $('#parseHint').classList.add('parse-' + addType);
     $('#parseHint').innerHTML += ' <span class="parse-type">归「' + TYPES[addType] + '」' + (addTypeTouched ? '' : '（自动）') + '</span>';
@@ -760,6 +891,7 @@
       }
     }
     updateRemindHint();
+    updateRepeatHint();
   }
 
   function saveNew() {
@@ -770,6 +902,10 @@
     const due = r.due || presetDue || null;
     // 兜底：万一没触发 input（比如直接回车），这里再算一次
     const finalType = addTypeTouched ? addType : guessType(r.title || raw);
+    // 周期只对「有截止时间」的任务有意义；没时间就没有下一次可算
+    const finalRepeat = (addRepeat !== 'none' && due)
+      ? { every: addRepeat, anchor: due, count: 0 }
+      : null;
     const finalRemind = addRemindTouched
       ? { offsets: addOffsets.slice(), time: addTime || '10:30' }
       : defaultRemindFor(due);
@@ -787,6 +923,7 @@
       type: finalType,
       status: 'todo',
       deferCount: 0,
+      repeat: finalRepeat,
       remind: finalRemind,
       createdAt: now,
       updatedAt: now,
@@ -811,8 +948,11 @@
     $('#dRemindTime').value = remindTime(t);
     syncChips('#dType', 't', t.type || 'biz');
     syncChips('#dStatus', 's', t.status);
+    const rp0 = repeatOf(t);
+    syncChips('#dRepeat', 'r', rp0 ? rp0.every : 'none');
     $('#dAddCal').hidden = !t.due;
     $('#dHint').textContent = t.deferCount > 0 ? '这件事已经推迟 ' + t.deferCount + ' 次了。' : '';
+    updateDetailRepeatHint();
     updateDetailRemindHint();
     openSheet('detailSheet');
   }
@@ -845,10 +985,12 @@
     if (!t) return;
     const title = $('#dTitle').value.trim();
     if (!title) { toast('标题不能空'); return; }
+    const prevDue = t.due;
     const dueVal = $('#dDue').value;
     t.title = title;
     t.note = $('#dNote').value.trim();
     t.due = dueVal ? new Date(dueVal).getTime() : null;
+    const dueChanged = t.due !== prevDue;
     const picked = getChips('#dRemindOffset', 'o');
     t.remind = {
       offsets: picked.length ? picked : [0],
@@ -877,6 +1019,18 @@
       t.remind.fires = fireAts(t);
       t.remind.fireAt = t.remind.fires[0] || null;
     }
+    // 周期：改了日期就把锚点挪到新日期、计数归零；改成不重复就彻底去掉
+    const every = getChip('#dRepeat', 'r') || 'none';
+    const rp = repeatOf(t);
+    if (every !== 'none' && t.due) {
+      if (rp && rp.every === every && !dueChanged) {
+        t.repeat = { every: every, anchor: rp.anchor || t.due, count: rp.count || 0 };
+      } else {
+        t.repeat = { every: every, anchor: t.due, count: 0 };
+      }
+    } else {
+      t.repeat = null;
+    }
     t.type = getChip('#dType', 't') || 'biz';
     const st = getChip('#dStatus', 's') || 'todo';
     if (st === 'done' && t.status !== 'done') t.completedAt = Date.now();
@@ -904,11 +1058,43 @@
       return;
     }
     // 勾完先让卡片退场 200ms，再真正移出，避免「点了就消失」
+    if (el) el.classList.add('is-just-done');   // 外圈闪一下绿光
     const finish = function () {
       t.status = 'done';
       t.completedAt = Date.now();
       t.updatedAt = Date.now();
+      // 周期任务：这一条进历史，同时把下一条排出来（不完成就一直不排）
+      const rp = repeatOf(t);
+      let said = '';
+      if (rp && t.due) {
+        const anchor = rp.anchor || t.due;
+        let n = (rp.count || 0) + 1;
+        let next = occurrenceAt(anchor, rp.every, n);
+        // 拖了好几个周期才完成时，一路推到未来，别生成一条已经过期的
+        let guard = 0;
+        while (next <= Date.now() && guard < 60) { n++; next = occurrenceAt(anchor, rp.every, n); guard++; }
+        const keep = (t.remind && t.remind.offsets) ? t.remind.offsets.slice() : [0];
+        const nt = {
+          id: uid(),
+          title: t.title,
+          note: t.note || '',
+          due: next,
+          type: t.type,
+          status: 'todo',
+          deferCount: 0,
+          repeat: { every: rp.every, anchor: anchor, count: n },
+          remind: { offsets: keep, time: (t.remind && t.remind.time) || '10:30' },
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          completedAt: null
+        };
+        nt.remind.fires = fireAts(nt);
+        nt.remind.fireAt = nt.remind.fires[0] || null;
+        state.tasks.unshift(nt);
+        said = '已完成 · 下次 ' + fmtYMD(next);
+      }
       touch();
+      if (said) toast(said);
     };
     if (el) {
       el.classList.add('is-leaving');
@@ -1106,7 +1292,9 @@
   }
 
   function exportCalendar() {
-    const tasks = state.tasks.filter(function (t) { return !!t.due; });
+    // 只导还没完成的：周期任务每完成一次会生成下一条，
+    // 把历史也导进去会让日历越积越乱
+    const tasks = state.tasks.filter(function (t) { return !!t.due && isOpen(t); });
     if (!tasks.length) { toast('还没有定了时间的事'); return; }
     const d = new Date();
     downloadICS(tasks, 'bulou-日历-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '.ics');
@@ -1340,7 +1528,30 @@
         if (!chip) return;
         $$(sel + ' .chip').forEach(function (c) { c.classList.remove('is-on'); });
         chip.classList.add('is-on');
-        if (sel === '#addType') { addType = chip.getAttribute('data-t'); addTypeTouched = true; }
+        if (sel === '#addType') {
+          addType = chip.getAttribute('data-t');
+          addTypeTouched = true;
+          syncRepeatWithType();
+          updateRepeatHint();
+        }
+        if (sel === '#dType') updateDetailRepeatHint();
+      });
+    });
+
+    // 重复是单选：点一个就换一个
+    ['#addRepeat', '#dRepeat'].forEach(function (sel) {
+      $(sel).addEventListener('click', function (e) {
+        const chip = e.target.closest('.chip');
+        if (!chip) return;
+        $$(sel + ' .chip').forEach(function (c) { c.classList.remove('is-on'); });
+        chip.classList.add('is-on');
+        if (sel === '#addRepeat') {
+          addRepeat = chip.getAttribute('data-r');
+          addRepeatTouched = true;
+          updateRepeatHint();
+        } else {
+          updateDetailRepeatHint();
+        }
       });
     });
 
@@ -1368,7 +1579,10 @@
       updateRemindHint();
     });
     $('#dRemindTime').addEventListener('input', updateDetailRemindHint);
-    $('#dDue').addEventListener('change', updateDetailRemindHint);
+    $('#dDue').addEventListener('change', function () {
+      updateDetailRemindHint();
+      updateDetailRepeatHint();
+    });
 
     $('.view[data-view="calendar"]').addEventListener('click', function (e) {
       const nav = e.target.closest('[data-act]');
@@ -1429,11 +1643,10 @@
       lastCheck = { t: now, x: e.clientX, y: e.clientY };
     }, true);
 
+    // 一次性把全部未完成的任务导出去：一个一个加太麻烦。
+    // 和设置里的「导出到手机日历」走同一个函数，两边结果一致。
     $('#dAddCal').addEventListener('click', function () {
-      const t = state.tasks.find(function (x) { return x.id === editingId; });
-      if (!t || !t.due) { toast('先定个截止时间'); return; }
-      downloadICS([t], 'bulou-单条任务.ics');
-      toast('已生成 · 用手机日历打开');
+      exportCalendar();
     });
 
     $('#dDelete').addEventListener('click', function () {
@@ -1456,7 +1669,19 @@
 
       if (act === 'toggle') { toggleDone(id, card); return; }
       if (act === 'open') { openDetail(id); return; }
-      if (act === 'filter') { state.filter = actEl.getAttribute('data-f') || 'all'; render(); return; }
+      if (act === 'filter') {
+        state.filter = actEl.getAttribute('data-f') || 'all';
+        render();
+        // 换了一类，让列表轻轻换一茬，别像什么都没发生
+        const v = $('.view[data-view="today"]');
+        if (v) {
+          v.classList.remove('is-swap');
+          void v.offsetWidth;
+          v.classList.add('is-swap');
+          setTimeout(function () { v.classList.remove('is-swap'); }, 320);
+        }
+        return;
+      }
 
       if (act === 'exportcal') { exportCalendar(); return; }
       if (act === 'saveapi') {
